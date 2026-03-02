@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>RhyVib Web</title>
+<style>
+    body { margin: 0; background: #0a0a14; overflow: hidden; }
+    canvas { display: block; margin: 0 auto; background: #111; }
+    #fileInput { display: none; }
+    #dropZone {
+        position:absolute;
+        left:50%;
+        top:50%;
+        transform:translate(-50%,-50%);
+        width:400px;
+        height:200px;
+        border:3px dashed #666;
+        border-radius:20px;
+        color:#aaa;
+        font-size:24px;
+        text-align:center;
+        line-height:200px;
+        display:none;
+        pointer-events:auto;
+        background:rgba(0,0,0,0.4);
+    }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+</head>
+<body>
+<canvas id="game" width="800" height="600"></canvas>
+<input type="file" id="fileInput" accept=".json,.rhyv">
+<div id="dropZone">Drop a song here</div>
+
+<script>
+// =========================================================
+// CORE
+// =========================================================
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let state = "mainmenu"; 
+// mainmenu, shrine, editor_setup, editor, play
+
+// =========================================================
+// LEVEL STORAGE
+// =========================================================
+let levels = {};       // {id: {notes, lanes, offset, title, artist, songUrl}}
+let levelOrder = [];   // ids in order
+
+// =========================================================
+// EDITOR STATE
+// =========================================================
+let rtNotes = [];
+let rtStart = 0;
+let rtRecording = false;
+
+let editorSong = null;
+let editorSongName = "";
+let editorSongUrl = "";
+let editorSongFile = null;
+let editorOffset = 0;
+
+// =========================================================
+// PLAY STATE
+// =========================================================
+let playNotes = [];
+let playStart = 0;
+let playScore = 0;
+let playLanes = 4;
+let hitWindow = 0.15;
+let playSong = null;
+
+// Key → lane
+const LANE_KEYS = {
+    "d": 0,
+    "f": 1,
+    "j": 2,
+    "k": 3
+};
+
+// Drop zone
+const dropZone = document.getElementById("dropZone");
+
+// =========================================================
+// DRAW HELPERS
+// =========================================================
+function text(txt, x, y, size=40, color="white", align="center") {
+    ctx.fillStyle = color;
+    ctx.font = `${size}px Arial`;
+    ctx.textAlign = align;
+    ctx.fillText(txt, x, y);
+}
+
+// =========================================================
+// MAIN MENU
+// =========================================================
+function drawMainMenu() {
+    ctx.fillStyle = "#0a0a14";
+    ctx.fillRect(0,0,800,600);
+
+    text("RHYVIB WEB", 400, 120, 80);
+    text("1 - SHRINE (Level Select)", 400, 260, 40, "lightblue");
+    text("2 - REAL-TIME EDITOR (DFJK)", 400, 330, 40, "yellow");
+    text("3 - IMPORT LEVEL (.json / .rhyv)", 400, 400, 35, "orange");
+    text("ESC - Quit (browser won't quit)", 400, 470, 30, "gray");
+}
+
+// =========================================================
+// SHRINE
+// =========================================================
+let shrineIndex = 0;
+
+function drawShrine() {
+    ctx.fillStyle = "#12121e";
+    ctx.fillRect(0,0,800,600);
+
+    text("SHRINE", 400, 80, 70);
+
+    if (levelOrder.length === 0) {
+        text("No levels loaded.", 400, 300, 40, "gray");
+        text("Record one in the editor or import JSON/.rhyv.", 400, 350, 30, "gray");
+        return;
+    }
+
+    let y = 200;
+    for (let i = 0; i < levelOrder.length; i++) {
+        let id = levelOrder[i];
+        let lvl = levels[id];
+        let name = lvl.title || id;
+        let extra = lvl.artist ? ` - ${lvl.artist}` : "";
+        let color = (i === shrineIndex) ? "yellow" : "lightgray";
+        text(name + extra, 400, y, 40, color);
+        y += 50;
+    }
+
+    text("UP/DOWN to move | ENTER to play | ESC to menu", 400, 560, 25, "gray");
+}
+
+// =========================================================
+// EDITOR SETUP (drag & drop song + offset)
+// =========================================================
+function drawEditorSetup() {
+    ctx.fillStyle = "#0f0a1a";
+    ctx.fillRect(0,0,800,600);
+
+    text("REAL-TIME EDITOR SETUP", 400, 80, 60);
+
+    text("Drag & Drop a Song Into the Box", 400, 180, 30, "lightblue");
+
+    text("Offset (press 2 to change):", 400, 300, 30, "yellow");
+    text(editorOffset.toFixed(2) + "s", 400, 340, 30, "white");
+
+    text("ENTER - Start making level", 400, 460, 40, "orange");
+    text("ESC - Back", 400, 520, 25, "gray");
+
+    dropZone.style.display = "block";
+    dropZone.innerText = editorSongName ? ("Loaded: " + editorSongName) : "Drop a song here";
+}
+
+// =========================================================
+// REAL-TIME EDITOR
+// =========================================================
+function startEditor() {
+    rtNotes = [];
+    rtStart = performance.now() / 1000;
+    rtRecording = true;
+
+    if (editorSong) {
+        editorSong.currentTime = 0;
+        setTimeout(() => {
+            editorSong.play().catch(()=>{});
+        }, editorOffset * 1000);
+    }
+}
+
+function drawEditor() {
+    ctx.fillStyle = "#150a20";
+    ctx.fillRect(0,0,800,600);
+
+    text("REAL-TIME EDITOR", 400, 60, 60);
+
+    if (rtRecording) {
+        let t = (performance.now() / 1000) - rtStart;
+        text(`Time: ${t.toFixed(2)}s`, 400, 140, 50, "yellow");
+    } else {
+        text("Not recording.", 400, 140, 50, "gray");
+    }
+
+    text("Press D F J K to record notes.", 400, 220, 30, "lightblue");
+    text("ESC to stop and save.", 400, 260, 30, "lightblue");
+
+    let y = 330;
+    if (rtNotes.length === 0) {
+        text("No notes yet.", 400, y, 30, "gray");
+    } else {
+        for (let n of rtNotes.slice(-10)) {
+            text(`t=${n.time.toFixed(2)} lane=${n.lane}`, 400, y, 30, "white");
+            y += 30;
+        }
+    }
+}
+
+// =========================================================
+// SAVE LEVEL AS .RHYV (chart.json + meta.json + song.bin)
+// =========================================================
+async function saveEditorLevel() {
+    if (rtNotes.length === 0 || !editorSongFile) return;
+
+    let chart = {
+        notes: rtNotes,
+        lanes: 4,
+        offset: editorOffset || 0
+    };
+
+    let title = editorSongName ? editorSongName.replace(/\.[^/.]+$/, "") : "Untitled";
+    let meta = {
+        title: title,
+        artist: "Unknown",
+        songFile: "song.bin",
+        version: 1
+    };
+
+    let zip = new JSZip();
+    zip.file("chart.json", JSON.stringify(chart, null, 4));
+    zip.file("meta.json", JSON.stringify(meta, null, 4));
+
+    let buf = await editorSongFile.arrayBuffer();
+    zip.file("song.bin", buf);
+
+    let blob = await zip.generateAsync({type: "blob"});
+    let filename = title.replace(/[^a-z0-9_\-]/gi, "_") + "_" + Date.now() + ".rhyv";
+
+    // Store in current session
+    let songUrl = URL.createObjectURL(new Blob([buf], {type: editorSongFile.type || "audio/mpeg"}));
+    let id = filename;
+    levels[id] = {
+        notes: chart.notes,
+        lanes: chart.lanes,
+        offset: chart.offset,
+        title: meta.title,
+        artist: meta.artist,
+        songUrl: songUrl
+    };
+    levelOrder.push(id);
+
+    // Download .rhyv
+    let a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+}
+
+// =========================================================
+// PLAY MODE
+// =========================================================
+function loadLevel(id) {
+    let data = levels[id];
+    playNotes = JSON.parse(JSON.stringify(data.notes));
+    playLanes = data.lanes;
+    playScore = 0;
+    playStart = performance.now() / 1000;
+
+    if (playSong) {
+        playSong.pause();
+        playSong = null;
+    }
+
+    if (data.songUrl) {
+        playSong = new Audio(data.songUrl);
+        playSong.currentTime = 0;
+        let offset = data.offset || 0;
+        setTimeout(() => {
+            playSong.play().catch(()=>{});
+        }, offset * 1000);
+    }
+}
+
+function drawPlay() {
+    ctx.fillStyle = "#050510";
+    ctx.fillRect(0,0,800,600);
+
+    text("PLAY MODE", 400, 40, 50);
+
+    let laneWidth = 800 / playLanes;
+    let hitY = 500;
+
+    for (let i = 0; i < playLanes; i++) {
+        ctx.fillStyle = "#222244";
+        ctx.fillRect(i*laneWidth+2, 120, laneWidth-4, 380);
+        text(`Lane ${i}`, i*laneWidth + laneWidth/2, 140, 25, "lightgray");
+    }
+
+    ctx.strokeStyle = "white";
+    ctx.beginPath();
+    ctx.moveTo(0, hitY);
+    ctx.lineTo(800, hitY);
+    ctx.stroke();
+
+    let now = (performance.now() / 1000) - playStart;
+    let speed = 300;
+
+    for (let n of playNotes) {
+        let y = (n.time - now) * speed + hitY;
+        if (y > 120 && y < 600) {
+            let x = n.lane * laneWidth + laneWidth/2;
+            ctx.fillStyle = "yellow";
+            ctx.beginPath();
+            ctx.arc(x, y, 15, 0, Math.PI*2);
+            ctx.fill();
+        }
+    }
+
+    text(`Score: ${playScore}`, 20, 40, 30, "white", "left");
+    text("D F J K to hit | ESC to menu", 400, 580, 25, "gray");
+}
+
+// =========================================================
+// INPUT HANDLING
+// =========================================================
+document.addEventListener("keydown", (e) => {
+    let key = e.key.toLowerCase();
+
+    // GLOBAL ESC
+    if (key === "escape") {
+        if (state === "editor") {
+            rtRecording = false;
+            if (editorSong) editorSong.pause();
+            saveEditorLevel();
+        }
+        if (state === "play") {
+            if (playSong) playSong.pause();
+        }
+        if (state === "editor_setup") {
+            dropZone.style.display = "none";
+        }
+        state = "mainmenu";
+        return;
+    }
+
+    // MAIN MENU
+    if (state === "mainmenu") {
+        if (key === "1") state = "shrine";
+        if (key === "2") state = "editor_setup";
+        if (key === "3") document.getElementById("fileInput").click();
+        return;
+    }
+
+    // SHRINE
+    if (state === "shrine") {
+        if (key === "arrowup") shrineIndex = Math.max(0, shrineIndex - 1);
+        if (key === "arrowdown") shrineIndex = Math.min(levelOrder.length - 1, shrineIndex + 1);
+        if (key === "enter" && levelOrder.length > 0) {
+            loadLevel(levelOrder[shrineIndex]);
+            state = "play";
+        }
+        return;
+    }
+
+    // EDITOR SETUP
+    if (state === "editor_setup") {
+        if (key === "2") {
+            let v = prompt("Enter offset in seconds:", editorOffset);
+            if (v !== null) {
+                let num = parseFloat(v);
+                if (!isNaN(num)) editorOffset = num;
+            }
+        }
+        if (key === "enter") {
+            if (!editorSong) {
+                alert("Please drag a song into the box first.");
+                return;
+            }
+            dropZone.style.display = "none";
+            startEditor();
+            state = "editor";
+        }
+        return;
+    }
+
+    // EDITOR
+    if (state === "editor") {
+        if (rtRecording && LANE_KEYS[key] !== undefined) {
+            let t = (performance.now() / 1000) - rtStart;
+            rtNotes.push({ time: t, lane: LANE_KEYS[key] });
+        }
+        return;
+    }
+
+    // PLAY MODE
+    if (state === "play") {
+        if (LANE_KEYS[key] !== undefined) {
+            let lane = LANE_KEYS[key];
+            let now = (performance.now() / 1000) - playStart;
+
+            let best = null;
+            let bestDiff = 999;
+
+            for (let n of playNotes) {
+                if (n.lane !== lane) continue;
+                let diff = Math.abs(n.time - now);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = n;
+                }
+            }
+
+            if (best && bestDiff <= hitWindow) {
+                playNotes.splice(playNotes.indexOf(best), 1);
+                playScore += 100;
+            }
+        }
+    }
+});
+
+// =========================================================
+// DRAG & DROP SONG
+// =========================================================
+window.addEventListener("dragover", e => e.preventDefault());
+window.addEventListener("drop", e => e.preventDefault());
+
+dropZone.addEventListener("dragover", e => {
+    e.preventDefault();
+    dropZone.style.borderColor = "#fff";
+    dropZone.style.color = "#fff";
+});
+
+dropZone.addEventListener("dragleave", e => {
+    dropZone.style.borderColor = "#666";
+    dropZone.style.color = "#aaa";
+});
+
+dropZone.addEventListener("drop", e => {
+    e.preventDefault();
+    dropZone.style.borderColor = "#666";
+    dropZone.style.color = "#aaa";
+
+    let file = e.dataTransfer.files[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("audio/")) {
+        alert("Please drop an audio file.");
+        return;
+    }
+
+    editorSongFile = file;
+    editorSongName = file.name;
+    editorSongUrl = URL.createObjectURL(file);
+    editorSong = new Audio(editorSongUrl);
+
+    dropZone.innerText = "Loaded: " + editorSongName;
+});
+
+// =========================================================
+// IMPORT JSON / RHYV
+// =========================================================
+document.getElementById("fileInput").addEventListener("change", function() {
+    let file = this.files[0];
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith(".rhyv")) {
+        importRhyv(file);
+    } else {
+        importJson(file);
+    }
+});
+
+function importJson(file) {
+    let reader = new FileReader();
+    reader.onload = function() {
+        try {
+            let data = JSON.parse(reader.result);
+            let id = file.name;
+            levels[id] = {
+                notes: data.notes || [],
+                lanes: data.lanes || 4,
+                offset: data.offset || 0,
+                title: data.title || id,
+                artist: data.artist || "",
+                songUrl: null
+            };
+            levelOrder.push(id);
+            alert("Imported JSON: " + file.name);
+        } catch {
+            alert("Invalid JSON file.");
+        }
+    };
+    reader.readAsText(file);
+}
+
+async function importRhyv(file) {
+    try {
+        let zip = await JSZip.loadAsync(file);
+        let chartStr = await zip.file("chart.json").async("string");
+        let metaStr = await zip.file("meta.json").async("string");
+        let chart = JSON.parse(chartStr);
+        let meta = JSON.parse(metaStr);
+
+        let songFileName = meta.songFile || "song.bin";
+        let songBlob = await zip.file(songFileName).async("blob");
+        let songUrl = URL.createObjectURL(songBlob);
+
+        let id = file.name;
+        levels[id] = {
+            notes: chart.notes || [],
+            lanes: chart.lanes || 4,
+            offset: chart.offset || 0,
+            title: meta.title || id,
+            artist: meta.artist || "",
+            songUrl: songUrl
+        };
+        levelOrder.push(id);
+        alert("Imported .rhyv: " + (meta.title || file.name));
+    } catch (e) {
+        console.error(e);
+        alert("Invalid .rhyv file.");
+    }
+}
+
+// =========================================================
+// GAME LOOP
+// =========================================================
+function loop() {
+    if (state === "mainmenu") drawMainMenu();
+    if (state === "shrine") drawShrine();
+    if (state === "editor_setup") drawEditorSetup();
+    if (state === "editor") drawEditor();
+    if (state === "play") drawPlay();
+
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
